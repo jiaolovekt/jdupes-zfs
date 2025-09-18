@@ -1,3 +1,16 @@
+Modder's Intro
+-------------------------------------------------------------------------------
+This version is a simple modification of https://codeberg.org/jbruchon/jdupes.
+Using the FICLONE (similar to cp(1)) to support zfs's block cloning feature.
+The original -B behavior is not preserverd so this may NOT work on other fs.
+
+Tested on Debian 12 6.8.12-11-pve, zfs 2.3.3-1(NOT pve version).
+
+This modification is NOT fully tested, also the block cloning feature is NOT
+100% safe(frighten yourself at zfs issue page), so USE AT YOUR OWN RISK.
+
+Also, consider support the original author if you enjoy this.
+
 Introduction
 -------------------------------------------------------------------------------
 jdupes is a program for identifying and taking actions upon duplicate files
