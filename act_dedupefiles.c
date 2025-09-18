@@ -49,6 +49,18 @@
 #error Dedupe is only supported on Linux and macOS
 #endif
 
+
+/*
+strace -f cp --reflink=always oss3.tgz oo.tgz
+openat(AT_FDCWD, "oo.tgz", O_RDONLY|O_PATH|O_DIRECTORY) = -1 ENOENT (No such file or directory)
+newfstatat(AT_FDCWD, "oss3.tgz", {st_mode=S_IFREG|0644, st_size=6141510325, ...}, 0) = 0
+openat(AT_FDCWD, "oss3.tgz", O_RDONLY)  = 3
+newfstatat(3, "", {st_mode=S_IFREG|0644, st_size=6141510325, ...}, AT_EMPTY_PATH) = 0
+openat(AT_FDCWD, "oo.tgz", O_WRONLY|O_CREAT|O_EXCL, 0644) = 4
+ioctl(4, BTRFS_IOC_CLONE or FICLONE, 3) = 0
+close(4)                                = 0
+close(3)                                = 0
+*/
 void dedupefiles(file_t * restrict files)
 {
 #ifdef __linux__
@@ -96,56 +108,33 @@ void dedupefiles(file_t * restrict files)
       }
 
       /* Open destination file, skipping any that fail */
-      fdri->dest_fd = open(dupefile->d_name, O_RDONLY);
+      fdri->dest_fd = open(dupefile->d_name, O_RDWR);
       if (fdri->dest_fd == -1) {
         fprintf(stderr, "dedupe: open failed (skipping): %s\n", dupefile->d_name);
         exit_status = EXIT_FAILURE;
         continue;
       }
 
-      /* Dedupe src <--> dest, 16 MiB or less at a time */
-      remain = dupefile->size;
-      fdri->status = FILE_DEDUPE_RANGE_SAME;
-      /* Consume data blocks until no data remains */
-      while (remain) {
-        errno = 0;
-        fdr->src_offset = (uint64_t)(dupefile->size - remain);
-        fdri->dest_offset = fdr->src_offset;
-        fdr->src_length = (uint64_t)(remain <= KERNEL_DEDUP_MAX_SIZE ? remain : KERNEL_DEDUP_MAX_SIZE);
-        ioctl(src_fd, FIDEDUPERANGE, fdr);
-        if (fdri->status < 0) break;
-        remain -= (off_t)fdr->src_length;
-      }
+      /* Dedupe src <--> dest using FICLONE */
+      err = ioctl(fdri->dest_fd, FICLONE, src_fd);
 
-      /* Handle any errors */
-      err = fdri->status;
-      if (err != FILE_DEDUPE_RANGE_SAME || errno != 0) {
-        printf("  -XX-> %s\n", dupefile->d_name);
-        fprintf(stderr, "error: ");
-        if (err == FILE_DEDUPE_RANGE_DIFFERS) {
-          fprintf(stderr, "not identical (files modified between scan and dedupe?)\n");
+      if (err != 0) {
+        int saved_errno = errno;
+        fprintf(stderr, "dedupe: ioctl(FICLONE) failed for %s -> %s\n", curfile2->d_name, dupefile->d_name);
           exit_status = EXIT_FAILURE;
-        } else if (err != 0) {
-          fprintf(stderr, "%s (%d)\n", strerror(-err), err);
-          exit_status = EXIT_FAILURE;
-        } else if (errno != 0) {
-          fprintf(stderr, "%s (%d)\n", strerror(errno), errno);
-          exit_status = EXIT_FAILURE;
-        }
-        if ((err == -22 || errno == 22) && err_twentytwo == 0) {
-          fprintf(stderr, "       One or more files being deduped are read-only or hard linked.\n");
-          fprintf(stderr, "       Read-only files can only be deduped by the root user.\n");
+
+        if (saved_errno == EINVAL || saved_errno == EOPNOTSUPP || saved_errno == EPERM ) {
+          fprintf(stderr, "       Filesystem does not support FICLONE or files are on different filesystems.\n");
           fprintf(stderr, "       %s\n", s_err_dedupe_notabug);
-          fprintf(stderr, "       %s\n", s_err_dedupe_repeated);
-          err_twentytwo = 1;
-	}
-        if ((err == -95 || errno == 95) && err_ninetyfive == 0) {
-          fprintf(stderr, "       One or more files is on a filesystem that does not support\n");
-          fprintf(stderr, "       block-level deduplication or are on different filesystems.\n");
+        } else if (saved_errno == EACCES) {
+          fprintf(stderr, "       Permission denied. Check file permissions and ownership.\n");
           fprintf(stderr, "       %s\n", s_err_dedupe_notabug);
-          fprintf(stderr, "       %s\n", s_err_dedupe_repeated);
-          err_ninetyfive = 1;
-	}
+        } else if (saved_errno == EROFS) {
+          fprintf(stderr, "       Filesystem is read-only or destination file is read-only.\n");
+          fprintf(stderr, "       %s\n", s_err_dedupe_notabug);
+        } else {
+          fprintf(stderr, "       Error: %s (%d)\n", strerror(saved_errno), saved_errno);
+	      }
       } else {
         /* Dedupe OK; report to the user and add to file count */
         printf("  ====> %s\n", dupefile->d_name);
